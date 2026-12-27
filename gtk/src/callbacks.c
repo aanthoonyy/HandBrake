@@ -1397,8 +1397,6 @@ ghb_load_post_settings(signal_user_data_t * ud)
         return;
     busy = TRUE;
 
-    int vidcodec = ghb_get_video_encoder(ud->settings);
-
     ghb_set_clear_presets_inhibited(TRUE);
     ghb_set_scale_busy(TRUE);
 
@@ -1422,17 +1420,6 @@ ghb_load_post_settings(signal_user_data_t * ud)
     busy = FALSE;
 
     ghb_picture_settings_deps(ud);
-
-    if (vidcodec != HB_VCODEC_INVALID && !hb_video_encoder_is_supported(vidcodec))
-    {
-        ghb_alert_dialog_show(GTK_MESSAGE_WARNING,
-            _("Video Encoder Unavailable"),
-            _("%s is not available on this system. "
-              "%s has been selected instead.\n\n"
-              "Please check the video settings before encoding."),
-            hb_video_encoder_get_name(vidcodec),
-            ghb_settings_video_encoder(ud->settings, "VideoEncoder")->name);
-    }
 }
 
 static void
