@@ -79,13 +79,15 @@ ghb_presets_bind_tree_model (signal_user_data_t *ud)
     ghb_log_func();
     treeview = GTK_TREE_VIEW(ghb_builder_widget("presets_list"));
     selection = gtk_tree_view_get_selection(treeview);
-    treestore = gtk_tree_store_new(5, G_TYPE_STRING, G_TYPE_INT, G_TYPE_INT,
-                                   G_TYPE_STRING, G_TYPE_BOOLEAN);
+    treestore = gtk_tree_store_new(6, G_TYPE_STRING, G_TYPE_INT, G_TYPE_INT,
+                                   G_TYPE_STRING, G_TYPE_BOOLEAN,
+                                   G_TYPE_BOOLEAN);
     gtk_tree_view_set_model(treeview, GTK_TREE_MODEL(treestore));
 
     cell = gtk_cell_renderer_text_new();
     column = gtk_tree_view_column_new_with_attributes(_("Preset Name"), cell,
-        "text", 0, "weight", 1, "style", 2, "editable", 4, NULL);
+        "text", 0, "weight", 1, "style", 2, "editable", 4,
+        "sensitive", 5, NULL);
 
     g_signal_connect(cell, "edited", G_CALLBACK(preset_edited_cb), ud);
 
@@ -272,6 +274,20 @@ preset_is_default (hb_preset_index_t *path)
         def = ghb_dict_get_bool(dict, "Default");
     }
     return def;
+}
+
+static gboolean
+preset_is_disabled (hb_preset_index_t *path)
+{
+    GhbValue *dict;
+    gboolean disabled = FALSE;
+
+    dict = hb_preset_get(path);
+    if (dict)
+    {
+        disabled = ghb_dict_get_bool(dict, "PresetDisabled");
+    }
+    return disabled;
 }
 
 void
@@ -650,6 +666,21 @@ ghb_preset_menu_button_refresh(signal_user_data_t *ud,
 }
 
 static void
+preset_set_actions_enabled (hb_preset_index_t *path)
+{
+    gboolean enabled = !preset_is_disabled(path);
+    gboolean custom  = preset_get_type(path) == HB_PRESET_TYPE_CUSTOM;
+    GSimpleAction * action;
+
+    action = GHB_APPLICATION_ACTION("preset-rename");
+    g_simple_action_set_enabled(action, enabled && custom);
+    action = GHB_APPLICATION_ACTION("preset-save");
+    g_simple_action_set_enabled(action, enabled && custom);
+    action = GHB_APPLICATION_ACTION("preset-default");
+    g_simple_action_set_enabled(action, enabled && !preset_is_default(path));
+}
+
+static void
 select_preset2(signal_user_data_t *ud, hb_preset_index_t *path)
 {
     GtkTreeView      *treeview;
@@ -681,17 +712,12 @@ select_preset2(signal_user_data_t *ud, hb_preset_index_t *path)
         gtk_tree_view_scroll_to_cell(treeview, treepath, NULL, FALSE, 0, 0);
         gtk_tree_path_free(treepath);
     }
-    set_preset_menu_button_label(ud, path);
-
-    int type = preset_get_type(path);
-    GSimpleAction * action;
-
-    action =GHB_APPLICATION_ACTION("preset-rename");
-    g_simple_action_set_enabled(action, type == HB_PRESET_TYPE_CUSTOM);
-    action = GHB_APPLICATION_ACTION("preset-save");
-    g_simple_action_set_enabled(action, type == HB_PRESET_TYPE_CUSTOM);
-    action = GHB_APPLICATION_ACTION("preset-default");
-    g_simple_action_set_enabled(action, !preset_is_default(path));
+    if (!preset_is_disabled(path) ||
+        ghb_dict_get_bool(ud->settings, "preset_reload"))
+    {
+        set_preset_menu_button_label(ud, path);
+    }
+    preset_set_actions_enabled(path);
 }
 
 void
@@ -713,9 +739,10 @@ ghb_select_default_preset(signal_user_data_t *ud)
     hb_preset_index_t *path;
 
     path = hb_presets_get_default_index();
-    if (path == NULL || path->depth == 0)
+    if (path == NULL || path->depth == 0 ||
+        preset_is_disabled(path))
     {
-        // No default set, find original "default" preset
+        // No usable default, find original "default" preset
         g_free(path);
         path = hb_preset_search_index("Fast 1080p30", 1, HB_PRESET_TYPE_ALL);
     }
@@ -726,6 +753,16 @@ ghb_select_default_preset(signal_user_data_t *ud)
         // Could not find original default, try first available preset
         g_free(path);
         path = hb_preset_index_init(index, 2);
+    }
+    if (preset_is_disabled(path))
+    {
+        // Nothing usable was found, restore the official presets
+        hb_presets_builtin_update();
+        ghb_presets_list_reinit(ud);
+        ghb_presets_menu_reinit(ud);
+
+        g_free(path);
+        path = hb_preset_search_index("Fast 1080p30", 1, HB_PRESET_TYPE_OFFICIAL);
     }
     if (path != NULL)
     {
@@ -1280,25 +1317,6 @@ preset_reload_action_cb(GSimpleAction *action, GVariant *param,
     }
 }
 
-static gboolean
-video_encoder_is_hw_encoder (const char *encoder_name)
-{
-    const char *hw_prefixes[] = {
-        "qsv_",
-        "vce_",
-        "nvenc_",
-        "mf_",
-        "vt_",
-    };
-
-    for (int i = 0; i < G_N_ELEMENTS(hw_prefixes); i++)
-    {
-        if (!strncmp(encoder_name, hw_prefixes[i], strlen(hw_prefixes[i])))
-            return TRUE;
-    }
-    return FALSE;
-}
-
 void
 ghb_presets_menu_init(signal_user_data_t *ud)
 {
@@ -1378,17 +1396,12 @@ ghb_presets_menu_init(signal_user_data_t *ud)
                     }
                     // Don't show official presets that use an unavailable hardware encoder
                     // User-created presets are shown but disabled
-                    const char *encoder_name = ghb_dict_get_string(dict, "VideoEncoder");
-                    if (video_encoder_is_hw_encoder(encoder_name))
+                    if (ghb_dict_get_bool(dict, "PresetDisabled"))
                     {
-                        int encoder_id = hb_video_encoder_get_from_name(encoder_name);
-                        if (!hb_video_encoder_is_supported(encoder_id))
-                        {
-                            if (type == HB_PRESET_TYPE_OFFICIAL)
-                                continue;
-                            else
-                                preset_enabled = FALSE;
-                        }
+                        if (type == HB_PRESET_TYPE_OFFICIAL)
+                            continue;
+                        else
+                            preset_enabled = FALSE;
                     }
 
                     g_string_append(preset_str, "/");
@@ -1517,6 +1530,7 @@ ghb_presets_list_init(signal_user_data_t *ud, const hb_preset_index_t *path)
         const gchar *description;
         gboolean     is_folder;
         gboolean     is_default;
+        gboolean     is_disabled;
 
         next_path->index[next_path->depth-1] = ii;
 
@@ -1527,6 +1541,7 @@ ghb_presets_list_init(signal_user_data_t *ud, const hb_preset_index_t *path)
         type        = ghb_dict_get_int(dict, "Type");
         is_folder   = ghb_dict_get_bool(dict, "Folder");
         is_default  = ghb_dict_get_bool(dict, "Default");
+        is_disabled = ghb_dict_get_bool(dict, "PresetDisabled");
 
         gtk_tree_store_append(store, &iter, piter);
         gtk_tree_store_set(store, &iter,
@@ -1535,6 +1550,7 @@ ghb_presets_list_init(signal_user_data_t *ud, const hb_preset_index_t *path)
                             2, is_folder && type == HB_PRESET_TYPE_CUSTOM ? 2 : 0,
                             3, description,
                             4, type == HB_PRESET_TYPE_OFFICIAL ? 0 : 1,
+                            5, !is_disabled,
                             -1);
         free(custom_name);
         if (is_folder)
@@ -1597,6 +1613,7 @@ presets_list_update_item(
     gint          type;
     gboolean      is_folder;
     gboolean      is_default;
+    gboolean      is_disabled;
 
     dict = hb_preset_get(path);
     if (dict == NULL)
@@ -1613,6 +1630,7 @@ presets_list_update_item(
     type        = ghb_dict_get_int(dict, "Type");
     is_folder   = ghb_dict_get_bool(dict, "Folder");
     is_default  = ghb_dict_get_bool(dict, "Default");
+    is_disabled = ghb_dict_get_bool(dict, "PresetDisabled");
 
     gtk_tree_store_set(store, &iter,
                         0, name,
@@ -1620,6 +1638,7 @@ presets_list_update_item(
                         2, is_folder && type == HB_PRESET_TYPE_CUSTOM ? 2 : 0,
                         3, description,
                         4, type == HB_PRESET_TYPE_OFFICIAL ? 0 : 1,
+                        5, !is_disabled,
                         -1);
     if (recurse && is_folder)
     {
@@ -1641,6 +1660,7 @@ presets_list_append(signal_user_data_t *ud, const hb_preset_index_t *path)
     gint               type;
     gboolean           is_folder;
     gboolean           is_default;
+    gboolean           is_disabled;
 
     folder_path = hb_preset_index_dup(path);
     folder_path->depth--;
@@ -1674,6 +1694,7 @@ presets_list_append(signal_user_data_t *ud, const hb_preset_index_t *path)
     type        = ghb_dict_get_int(dict, "Type");
     is_folder   = ghb_dict_get_bool(dict, "Folder");
     is_default  = ghb_dict_get_bool(dict, "Default");
+    is_disabled = ghb_dict_get_bool(dict, "PresetDisabled");
 
     gtk_tree_store_append(store, &iter, piter);
     gtk_tree_store_set(store, &iter,
@@ -1682,6 +1703,7 @@ presets_list_append(signal_user_data_t *ud, const hb_preset_index_t *path)
                         2, is_folder && type == HB_PRESET_TYPE_CUSTOM ? 2 : 0,
                         3, description,
                         4, type == HB_PRESET_TYPE_OFFICIAL ? 0 : 1,
+                        5, !is_disabled,
                         -1);
     if (is_folder)
     {
@@ -3200,6 +3222,10 @@ ghb_get_current_preset(signal_user_data_t *ud)
 
         path   = tree_get_index(tm, &ti);
         preset = hb_preset_get(path);
+        if (preset_is_disabled(path))
+        {
+            preset = NULL;
+        }
         if (preset != NULL)
         {
             char *fullname;
@@ -3223,8 +3249,11 @@ presets_list_selection_changed_cb(GtkTreeSelection *selection, signal_user_data_
     if (path != NULL)
     {
         GhbValue *dict = hb_preset_get(path);
-        if (!ghb_dict_get_bool(dict, "Folder") &&
-            !ghb_dict_get_bool(ud->settings, "preset_reload"))
+        gboolean reload = ghb_dict_get_bool(ud->settings, "preset_reload");
+        // Disabled presets are not loaded, unless editing a queued job
+        gboolean usable = !ghb_dict_get_bool(dict, "Folder") &&
+                          (reload || !preset_is_disabled(path));
+        if (usable && !reload)
         {
             ghb_preset_to_settings(ud->settings, dict);
             char *fullname = preset_get_fullname(path, "/", FALSE);
@@ -3233,7 +3262,7 @@ presets_list_selection_changed_cb(GtkTreeSelection *selection, signal_user_data_
             ghb_set_current_title_settings(ud);
             ghb_load_post_settings(ud);
         }
-        if (!ghb_dict_get_bool(dict, "Folder"))
+        if (usable)
         {
             GSimpleAction * action;
             GtkWidget     * widget;
@@ -3248,15 +3277,7 @@ presets_list_selection_changed_cb(GtkTreeSelection *selection, signal_user_data_
             widget = ghb_builder_widget("preset_save_new");
             gtk_widget_set_visible(widget, FALSE);
         }
-        int type = preset_get_type(path);
-        GSimpleAction * action;
-
-        action = GHB_APPLICATION_ACTION("preset-rename");
-        g_simple_action_set_enabled(action, type == HB_PRESET_TYPE_CUSTOM);
-        action = GHB_APPLICATION_ACTION("preset-save");
-        g_simple_action_set_enabled(action, type == HB_PRESET_TYPE_CUSTOM);
-        action = GHB_APPLICATION_ACTION("preset-default");
-        g_simple_action_set_enabled(action, !preset_is_default(path));
+        preset_set_actions_enabled(path);
         free(path);
     }
 }

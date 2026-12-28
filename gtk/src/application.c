@@ -562,10 +562,13 @@ _ghb_idle_ui_init (signal_user_data_t *ud)
     {
         ghb_select_preset(ud, arg_preset, HB_PRESET_TYPE_ALL);
     }
-    else
+
+    GhbValue *preset = ghb_get_current_preset(ud);
+    if (preset == NULL)
     {
         ghb_select_default_preset(ud);
     }
+    ghb_value_free(&preset);
 
     ghb_bind_dependencies();
     ghb_check_send_to_available();
