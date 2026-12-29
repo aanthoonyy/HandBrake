@@ -742,6 +742,15 @@ ghb_select_default_preset(signal_user_data_t *ud)
     if (path == NULL || path->depth == 0 ||
         preset_is_disabled(path))
     {
+        if (preset_is_disabled(path))
+        {
+            ghb_alert_dialog_show(GTK_MESSAGE_WARNING,
+                _("Preset Unavailable"),
+                _("Your default preset “%s” uses a video encoder that is not "
+                  "available on this system. A different preset has been "
+                  "loaded instead."),
+                ghb_dict_get_string(hb_preset_get(path), "PresetName"));
+        }
         // No usable default, find original "default" preset
         g_free(path);
         path = hb_preset_search_index("Fast 1080p30", 1, HB_PRESET_TYPE_ALL);
